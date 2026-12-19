@@ -6,6 +6,8 @@
 #include <cctype>
 #include <core/base/timer.h>
 #include <core/common/ydlidar_help.h>
+#include <chrono>
+#include <random>
 
 using namespace std;
 using namespace ydlidar;
@@ -22,6 +24,262 @@ using namespace ydlidar;
 #define RIGHT_LOWER 21
 #define LEFT_UPPER 16
 #define LEFT_LOWER 20
+
+typedef enum
+{
+    mood_happy = 0, // one of two "normal" states
+    mood_hide = 1, // one of two "normal" states
+    mood_upset = 2, // entered after exiting pet state or touched while in hide state.
+    mood_pet = 3, // entered if touched while in happy or freeze state.
+    mood_freeze = 4, // entered if someone is in personal space in happy state
+} robot_mood_t;
+
+static robot_mood_t handle_laser_moods(LaserScan scan, robot_mood_t robot_mood)
+{
+    // handle laser scan states
+    float range_at_zero = 0.0;
+    float range_at_minus_half_rad = 0.0;
+    float range_at_plus_half_rad = 0.0;
+    float range_at_minus_rad = 0.0;
+    float range_at_plus_rad = 0.0;
+    float freeze_angle = 0.0;
+    float first_freeze_angle = 0.0;
+    for(auto scan_point: scan.points)
+    {
+        cout << "current range: " << scan_point.range << ", ";
+        if(scan_point.range == 0.0)
+        {
+            // freeze response
+            // checks if 0.2 rads have no data.
+            cout << "first: " << first_freeze_angle << ", current: " << scan_point.angle << endl;
+            if(first_freeze_angle != 0.0 && scan_point.angle - first_freeze_angle > 0.2)
+            {
+                freeze_angle = (first_freeze_angle + scan_point.angle) / 2.0;
+            }
+            else
+            {
+                first_freeze_angle = scan_point.angle;
+            }
+            break;
+        }
+        else
+        {
+            first_freeze_angle = 0.0;
+        }
+        if(scan_point.angle > -0.1 && scan_point.angle < 0.1 && scan_point.range > 0.0 && range_at_zero == 0.0)
+        {
+            range_at_zero = scan_point.range;
+        }
+        if(scan_point.angle > -0.6 && scan_point.angle < -0.4 && scan_point.range > 0.0 && range_at_minus_half_rad == 0.0)
+        {
+            range_at_minus_half_rad = scan_point.range;
+        }
+        if(scan_point.angle > 0.4 && scan_point.angle < 0.6 && scan_point.range > 0.0 && range_at_plus_half_rad == 0.0)
+        {
+            range_at_plus_half_rad = scan_point.range;
+        }
+        if(scan_point.angle > 0.9 && scan_point.angle < 1.1 && scan_point.range > 0.0 && range_at_plus_rad == 0.0)
+        {
+            range_at_plus_rad = scan_point.range;
+        }
+        if(scan_point.angle > -1.1 && scan_point.angle < -0.9 && scan_point.range > 0.0 && range_at_minus_rad == 0.0)
+        {
+            range_at_minus_rad = scan_point.range;
+        }
+    }
+    if(freeze_angle != 0.0)
+    {
+        // If mood is hide or upset, move away from the object
+        // If mood is happy, put in freeze state
+        gpioWrite(LEFT_ENABLE, 0);
+        gpioWrite(RIGHT_ENABLE, 0);
+        switch(robot_mood)
+        {
+            case mood_happy:
+            {
+                return mood_freeze;
+            }
+            case mood_hide:
+            case mood_upset:
+            {
+                if(freeze_angle < -0.6)
+                {
+                    // Turn hard left
+                    gpioWrite(RIGHT_UPPER, 1);
+                    gpioWrite(RIGHT_LOWER, 0);
+                    gpioWrite(LEFT_UPPER, 0);
+                    gpioWrite(LEFT_LOWER, 1);
+                    gpioWrite(LEFT_ENABLE, 1);
+                    gpioWrite(RIGHT_ENABLE, 1);
+                }
+                else if(freeze_angle < -0.3)
+                {
+                    // Turn soft left backward
+                    gpioWrite(LEFT_UPPER, 0);
+                    gpioWrite(LEFT_LOWER, 1);
+                    gpioWrite(LEFT_ENABLE, 1);
+                }
+                else if(freeze_angle > 0.3)
+                {
+                    // Turn soft right backward
+                    gpioWrite(RIGHT_UPPER, 0);
+                    gpioWrite(RIGHT_LOWER, 1);
+                    gpioWrite(RIGHT_ENABLE, 1);
+                }
+                else if(freeze_angle > 0.6)
+                {
+                    // Turn hard right
+                    gpioWrite(RIGHT_UPPER, 0);
+                    gpioWrite(RIGHT_LOWER, 1);
+                    gpioWrite(LEFT_UPPER, 1);
+                    gpioWrite(LEFT_LOWER, 0);
+                    gpioWrite(LEFT_ENABLE, 1);
+                    gpioWrite(RIGHT_ENABLE, 1);
+                }
+                else
+                {
+                    // Straight backwards
+                    gpioWrite(RIGHT_UPPER, 0);
+                    gpioWrite(RIGHT_LOWER, 1);
+                    gpioWrite(LEFT_UPPER, 0);
+                    gpioWrite(LEFT_LOWER, 1);
+                    gpioWrite(LEFT_ENABLE, 1);
+                    gpioWrite(RIGHT_ENABLE, 1);
+                }
+                break;
+            }
+            default:
+            {
+                break;
+            }
+        }
+    }
+    else
+    {
+        // If mood is hide, turn towards whatever is closest
+        // If mood is happy or upset, turn away from whatever is closest
+        int turn_dir = 0;
+        gpioWrite(LEFT_ENABLE, 0);
+        gpioWrite(RIGHT_ENABLE, 0);
+        switch(robot_mood)
+        {
+            case mood_happy:
+            case mood_upset:
+            {
+                if(range_at_zero < 0.5 || range_at_minus_half_rad < 0.3 || range_at_plus_half_rad < 0.3)
+                {
+                    if(range_at_minus_half_rad + range_at_minus_rad > range_at_plus_half_rad + range_at_plus_rad)
+                    {
+                        // turn right if objects on left are closer
+                        turn_dir = 1;
+                    }
+                    else
+                    {
+                        turn_dir = -1;
+                    }
+                }
+                if(turn_dir < 0) // turn left
+                {
+                    gpioWrite(RIGHT_UPPER, 1);
+                    gpioWrite(RIGHT_LOWER, 0);
+                    gpioWrite(LEFT_UPPER, 0);
+                    gpioWrite(LEFT_LOWER, 1);
+                    gpioWrite(RIGHT_ENABLE, 1);
+                    if(range_at_zero < 0.3)
+                    {
+                        gpioWrite(LEFT_ENABLE, 1);
+                    }
+                }
+                else if(turn_dir > 0) // turn right
+                {
+                    gpioWrite(RIGHT_UPPER, 0);
+                    gpioWrite(RIGHT_LOWER, 1);
+                    gpioWrite(LEFT_UPPER, 1);
+                    gpioWrite(LEFT_LOWER, 0);
+                    gpioWrite(LEFT_ENABLE, 1);
+                    if(range_at_zero < 0.3)
+                    {
+                        gpioWrite(RIGHT_ENABLE, 1);
+                    }
+                }
+                else // straight
+                {
+                    if(range_at_zero < 0.3) // backwards
+                    {
+                        gpioWrite(RIGHT_UPPER, 0);
+                        gpioWrite(RIGHT_LOWER, 1);
+                        gpioWrite(LEFT_UPPER, 0);
+                        gpioWrite(LEFT_LOWER, 1);
+                    }
+                    else
+                    {
+                        gpioWrite(RIGHT_UPPER, 1);
+                        gpioWrite(RIGHT_LOWER, 0);
+                        gpioWrite(LEFT_UPPER, 1);
+                        gpioWrite(LEFT_LOWER, 0);
+                    }
+                    gpioWrite(LEFT_ENABLE, 1);
+                    gpioWrite(RIGHT_ENABLE, 1);
+                }
+                break;
+            }
+            case mood_hide:
+            {
+                if(range_at_zero > 0.3 || range_at_minus_half_rad > 0.3 || range_at_plus_half_rad > 0.3)
+                {
+                    if(range_at_minus_half_rad + range_at_minus_rad > range_at_plus_half_rad + range_at_plus_rad)
+                    {
+                        // turn right if objects on left are closer
+                        turn_dir = 1;
+                    }
+                    else
+                    {
+                        turn_dir = -1;
+                    }
+                }
+                if(turn_dir > 0 || (range_at_zero < 0.2 && turn_dir < 0)) // turn left
+                {
+                    gpioWrite(RIGHT_UPPER, 1);
+                    gpioWrite(RIGHT_LOWER, 0);
+                    gpioWrite(LEFT_UPPER, 0);
+                    gpioWrite(LEFT_LOWER, 1);
+                    gpioWrite(RIGHT_ENABLE, 1);
+                    if(range_at_zero < 0.3)
+                    {
+                        gpioWrite(LEFT_ENABLE, 1);
+                    }
+                }
+                else if(turn_dir < 0 || (range_at_zero < 0.2 && turn_dir > 0)) // turn right
+                {
+                    gpioWrite(RIGHT_UPPER, 0);
+                    gpioWrite(RIGHT_LOWER, 1);
+                    gpioWrite(LEFT_UPPER, 1);
+                    gpioWrite(LEFT_LOWER, 0);
+                    gpioWrite(LEFT_ENABLE, 1);
+                    if(range_at_zero < 0.3)
+                    {
+                        gpioWrite(RIGHT_ENABLE, 1);
+                    }
+                }
+                else // straight
+                {
+                    gpioWrite(RIGHT_UPPER, 1);
+                    gpioWrite(RIGHT_LOWER, 0);
+                    gpioWrite(LEFT_UPPER, 1);
+                    gpioWrite(LEFT_LOWER, 0);
+                    gpioWrite(LEFT_ENABLE, 1);
+                    gpioWrite(RIGHT_ENABLE, 1);
+                }
+                break;
+            }
+            default:
+            {
+                break;
+            }
+        }
+    }
+    return robot_mood;
+}
 
 int main(int argc, char *argv[])
 {
@@ -127,11 +385,14 @@ int main(int argc, char *argv[])
     f_optvalue = 5.0;
     laser.setlidaropt(LidarPropScanFrequency, &f_optvalue, sizeof(float));
 
+    bool laser_on_state = false;
+
     // initialize SDK and LiDAR
     bool ret = laser.initialize();
     if (ret) {//success
         //Start the device scanning routine which runs on a separate thread and enable motor.
         ret = laser.turnOn();
+        laser_on_state = true;
     } else {
         fprintf(stderr, "%s\n", laser.DescribeError());
         fflush(stderr);
@@ -140,38 +401,209 @@ int main(int argc, char *argv[])
     int last_right_touch = gpioRead(TOUCH_RIGHT);
     int last_left_touch = gpioRead(TOUCH_LEFT);
 
-    unsigned long long last_right_change = 0;
-    unsigned long long last_left_change = 0;
+    uint64_t last_right_change = 0;
+    uint64_t last_left_change = 0;
+
+    robot_mood_t robot_mood = mood_happy;
+
+    std::random_device rd;  // a seed source for the random number engine
+    std::mt19937 gen(rd()); // mersenne_twister_engine seeded with rd()
+    std::uniform_int_distribution<> distrib(0, 120000);
+
+    uint64_t mood_end_timestamp = chrono::duration_cast<chrono::milliseconds>(chrono::system_clock::now().time_since_epoch()).count() + distrib(gen) + 60000;
+
+    uint64_t last_pet_time = 0;
+
+    uint64_t last_pet_left = 0;
+    uint64_t last_pet_right = 0;
 
     while (ret && ydlidar::os_isOk())
     {
-        
-        // Laser scan example
-        LaserScan scan;
-        if (!laser.doProcessSimple(scan))
-        {
-            continue;
-        }
+        uint64_t now = chrono::duration_cast<chrono::milliseconds>(chrono::system_clock::now().time_since_epoch()).count();
         // Do checks on the touch sensors
         int right_in = gpioRead(TOUCH_RIGHT);
-        gpioWrite(RIGHT_ENABLE, (scan.stamp - last_right_change < 1000));
+        bool is_pet_right = (now - last_right_change < 1000);
         if(right_in == 1 && last_right_touch == 0)
         {
-            last_right_change = scan.stamp;
+            last_right_change = now;
         }
         last_right_touch = right_in;
         int left_in = gpioRead(TOUCH_LEFT);
-        gpioWrite(LEFT_ENABLE, (scan.stamp - last_left_change < 1000));
+        bool is_pet_left = (now - last_left_change < 1000);
         if(left_in == 1 && last_left_touch == 0)
         {
-            last_left_change = scan.stamp;
+            last_left_change = now;
         }
         last_left_touch = left_in;
-        cout << "right:" << last_right_change << ", left: " << last_left_change << endl;
+
+        cout << "current mood: " << robot_mood << endl;
+
+        // mood handler
+        switch(robot_mood)
+        {
+            case mood_happy:
+            case mood_hide:
+            case mood_upset:
+            {
+                LaserScan scan;
+                if (!laser.doProcessSimple(scan))
+                {
+                    continue;
+                }
+                robot_mood = handle_laser_moods(scan, robot_mood);
+                if(robot_mood == mood_freeze)
+                {
+                    // Set timer for freeze/pet mood
+                    mood_end_timestamp = now + 20000;
+                    // turn off laser
+                    if(laser_on_state)
+                    {
+                        laser.turnOff();
+                        laser_on_state = false;
+                    }
+                }
+                else if(robot_mood == mood_pet)
+                {
+                    // Set timer for freeze/pet mood
+                    mood_end_timestamp = now + 60000 + distrib(gen);
+                    last_pet_time = now;
+                    last_right_change = last_pet_time;
+                    last_left_change = last_pet_time;
+                    // turn off laser
+                    if(laser_on_state)
+                    {
+                        laser.turnOff();
+                        laser_on_state = false;
+                    }
+                }
+                else if(is_pet_right || is_pet_left)
+                {
+                    if(robot_mood == mood_hide)
+                    {
+                        robot_mood = mood_upset;
+                        mood_end_timestamp = now + 60000 + distrib(gen);
+                    }
+                    else if(robot_mood == mood_happy)
+                    {
+                        robot_mood = mood_pet;
+                        mood_end_timestamp = now + 60000 + distrib(gen);
+                        last_pet_time = now;
+                        last_right_change = last_pet_time;
+                        last_left_change = last_pet_time;
+                        // turn off laser
+                        if(laser_on_state)
+                        {
+                            laser.turnOff();
+                            laser_on_state = false;
+                        }
+                    }
+                }
+                else if(now > mood_end_timestamp)
+                {
+                    if(mood_happy)
+                    {
+                        robot_mood = mood_hide;
+                        mood_end_timestamp = now + 120000 + distrib(gen);
+                    }
+                    else if(mood_hide || mood_upset)
+                    {
+                        robot_mood = mood_happy;
+                        mood_end_timestamp = now + 180000 + distrib(gen);
+                    }
+                }
+                break;
+            }
+            case mood_freeze:
+            {
+                if(is_pet_left || is_pet_right)
+                {
+                    robot_mood = mood_pet;
+                    mood_end_timestamp = now + 60000 + distrib(gen);
+                    last_pet_time = now;
+                    last_right_change = last_pet_time;
+                    last_left_change = last_pet_time;
+                }
+                else if(now > mood_end_timestamp)
+                {
+                    robot_mood = mood_hide;
+                    mood_end_timestamp = now + 20000;
+                    // turn on laser
+                    if(!laser_on_state)
+                    {
+                        laser.turnOn();
+                        laser_on_state = true;
+                    }
+                }
+            }
+            case mood_pet:
+            {
+                // occasionally twitch motors
+                // If has not been pet in some time, switch to happy
+                // set motors to move forward
+                gpioWrite(RIGHT_UPPER, 1);
+                gpioWrite(RIGHT_LOWER, 0);
+                gpioWrite(LEFT_UPPER, 1);
+                gpioWrite(LEFT_LOWER, 0);
+                if(is_pet_right)
+                {
+                    last_pet_time = now;
+                    last_right_change = last_pet_time;
+                }
+                if(is_pet_left)
+                {
+                    last_pet_time = now;
+                    last_left_change = last_pet_time;
+                }
+                if(now - last_right_change > 5000)
+                {
+                    gpioWrite(RIGHT_ENABLE, 1);
+                }
+                else if(now - last_right_change > 5200)
+                {
+                    gpioWrite(RIGHT_ENABLE, 0);
+                    last_right_change = now;
+                }
+                if(now - last_left_change > 5000)
+                {
+                    gpioWrite(LEFT_ENABLE, 1);
+                }
+                else if(now - last_left_change > 5200)
+                {
+                    gpioWrite(LEFT_ENABLE, 1);
+                    last_left_change = now;
+                }
+                if(now - last_pet_time > 20000)
+                {
+                    robot_mood = mood_upset;
+                    mood_end_timestamp = now + 20000;
+                    // turn on laser
+                    if(!laser_on_state)
+                    {
+                        laser.turnOn();
+                        laser_on_state = true;
+                    }
+                }
+                if(now > mood_end_timestamp)
+                {
+                    robot_mood = mood_upset;
+                    mood_end_timestamp = now + 60000 + distrib(gen);
+                    // turn on laser
+                    if(!laser_on_state)
+                    {
+                        laser.turnOn();
+                        laser_on_state = true;
+                    }
+                }
+            }
+        }
     }
 
     // Stop the device scanning thread and disable motor.
-    laser.turnOff();
+    if(laser_on_state)
+    {
+        laser.turnOff();
+        laser_on_state = false;
+    }
     // Uninitialize the SDK and Disconnect the LiDAR.
     laser.disconnecting();
 
