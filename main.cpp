@@ -44,23 +44,22 @@ static robot_mood_t handle_laser_moods(LaserScan scan, robot_mood_t robot_mood)
     float range_at_plus_rad = 0.0;
     float freeze_angle = 0.0;
     float first_freeze_angle = 0.0;
+    int count = 0;
     for(auto scan_point: scan.points)
     {
-        cout << "current range: " << scan_point.range << ", ";
         if(scan_point.range == 0.0)
         {
             // freeze response
-            // checks if 0.2 rads have no data.
-            cout << "first: " << first_freeze_angle << ", current: " << scan_point.angle << endl;
-            if(first_freeze_angle != 0.0 && scan_point.angle - first_freeze_angle > 0.2)
+            // checks if 1.0 rads have no data.
+            if(first_freeze_angle != 0.0 && scan_point.angle - first_freeze_angle > 1.0)
             {
                 freeze_angle = (first_freeze_angle + scan_point.angle) / 2.0;
+                break;
             }
-            else
+            else if(first_freeze_angle == 0.0)
             {
                 first_freeze_angle = scan_point.angle;
             }
-            break;
         }
         else
         {
@@ -422,21 +421,21 @@ int main(int argc, char *argv[])
         uint64_t now = chrono::duration_cast<chrono::milliseconds>(chrono::system_clock::now().time_since_epoch()).count();
         // Do checks on the touch sensors
         int right_in = gpioRead(TOUCH_RIGHT);
-        bool is_pet_right = (now - last_right_change < 1000);
+        bool is_pet_right = ((now - last_right_change) < 1000);
         if(right_in == 1 && last_right_touch == 0)
         {
             last_right_change = now;
         }
         last_right_touch = right_in;
         int left_in = gpioRead(TOUCH_LEFT);
-        bool is_pet_left = (now - last_left_change < 1000);
+        bool is_pet_left = ((now - last_left_change) < 1000);
         if(left_in == 1 && last_left_touch == 0)
         {
             last_left_change = now;
         }
         last_left_touch = left_in;
 
-        cout << "current mood: " << robot_mood << endl;
+        cout << "current mood: " << robot_mood << ", " << mood_end_timestamp - now << endl;
 
         // mood handler
         switch(robot_mood)
@@ -467,8 +466,8 @@ int main(int argc, char *argv[])
                     // Set timer for freeze/pet mood
                     mood_end_timestamp = now + 60000 + distrib(gen);
                     last_pet_time = now;
-                    last_right_change = last_pet_time;
-                    last_left_change = last_pet_time;
+                    last_pet_right = last_pet_time;
+                    last_pet_left = last_pet_time;
                     // turn off laser
                     if(laser_on_state)
                     {
@@ -488,8 +487,8 @@ int main(int argc, char *argv[])
                         robot_mood = mood_pet;
                         mood_end_timestamp = now + 60000 + distrib(gen);
                         last_pet_time = now;
-                        last_right_change = last_pet_time;
-                        last_left_change = last_pet_time;
+                        last_pet_right = last_pet_time;
+                        last_pet_left = last_pet_time;
                         // turn off laser
                         if(laser_on_state)
                         {
@@ -520,8 +519,8 @@ int main(int argc, char *argv[])
                     robot_mood = mood_pet;
                     mood_end_timestamp = now + 60000 + distrib(gen);
                     last_pet_time = now;
-                    last_right_change = last_pet_time;
-                    last_left_change = last_pet_time;
+                    last_pet_right = last_pet_time;
+                    last_pet_left = last_pet_time;
                 }
                 else if(now > mood_end_timestamp)
                 {
@@ -534,6 +533,7 @@ int main(int argc, char *argv[])
                         laser_on_state = true;
                     }
                 }
+                break;
             }
             case mood_pet:
             {
@@ -547,30 +547,30 @@ int main(int argc, char *argv[])
                 if(is_pet_right)
                 {
                     last_pet_time = now;
-                    last_right_change = last_pet_time;
+                    last_pet_right = last_pet_time;
                 }
                 if(is_pet_left)
                 {
                     last_pet_time = now;
-                    last_left_change = last_pet_time;
+                    last_pet_left = last_pet_time;
                 }
-                if(now - last_right_change > 5000)
+                if(now - last_pet_right > 5200)
+                {
+                    gpioWrite(RIGHT_ENABLE, 0);
+                    last_pet_right = now;
+                }
+                else if(now - last_pet_right > 5000)
                 {
                     gpioWrite(RIGHT_ENABLE, 1);
                 }
-                else if(now - last_right_change > 5200)
+                if(now - last_pet_left > 5200)
                 {
-                    gpioWrite(RIGHT_ENABLE, 0);
-                    last_right_change = now;
+                    gpioWrite(LEFT_ENABLE, 0);
+                    last_pet_left = now;
                 }
-                if(now - last_left_change > 5000)
+                else if(now - last_pet_left > 5000)
                 {
                     gpioWrite(LEFT_ENABLE, 1);
-                }
-                else if(now - last_left_change > 5200)
-                {
-                    gpioWrite(LEFT_ENABLE, 1);
-                    last_left_change = now;
                 }
                 if(now - last_pet_time > 20000)
                 {
@@ -594,6 +594,7 @@ int main(int argc, char *argv[])
                         laser_on_state = true;
                     }
                 }
+                break;
             }
         }
     }
