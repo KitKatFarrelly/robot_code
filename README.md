@@ -22,3 +22,12 @@ It has 6 moods, which are controlled by timers and interaction.
 This project took around 16 hours to complete. In addition to the programming, I also designed a battery pack holder which was 3d printed. The Freecad project and STL files are also in this repo.
 
 It turns out that the raspberry pi is actually quite a good platform for testing sensors and robotic algorithms, so expect to see more of this robot in the future. My next project with it will probably involve ToF cameras, an IMU, and a SLAM algorithm.
+
+To build:
+1. Install the YDLidar SDK as directed in their repo.
+2. create a build directory in this directory
+3. run cmake ..
+4. run make
+
+To run:
+5. run ./robot_code
