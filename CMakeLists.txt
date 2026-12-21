@@ -23,6 +23,6 @@ link_directories(${YDLIDAR_SDK_LIBRARY_DIRS})
 add_executable(${PROJECT_NAME} main.cpp)
 
 #Link your project to ydlidar_sdk library.
-target_link_libraries(${PROJECT_NAME} ${YDLIDAR_SDK_LIBRARIES} pigpio)
+target_link_libraries(${PROJECT_NAME} ${YDLIDAR_SDK_LIBRARIES} pigpio ncurses)
 
 ############## YDLIDAR SDK END#####################################

@@ -8,6 +8,7 @@
 #include <core/common/ydlidar_help.h>
 #include <chrono>
 #include <random>
+#include <ncurses.h>
 
 using namespace std;
 using namespace ydlidar;
@@ -32,7 +33,11 @@ typedef enum
     mood_upset = 2, // entered after exiting pet state or touched while in hide state.
     mood_pet = 3, // entered if touched while in happy or freeze state.
     mood_freeze = 4, // entered if someone is in personal space in happy state
+    mood_remote = 5, // remote control state. exits to happy.
 } robot_mood_t;
+
+static bool s_turning_around = false;
+static uint64_t s_turning_around_timer = 0;
 
 static robot_mood_t handle_laser_moods(LaserScan scan, robot_mood_t robot_mood)
 {
@@ -44,7 +49,7 @@ static robot_mood_t handle_laser_moods(LaserScan scan, robot_mood_t robot_mood)
     float range_at_plus_rad = 0.0;
     float freeze_angle = 0.0;
     float first_freeze_angle = 0.0;
-    int count = 0;
+    uint64_t now = chrono::duration_cast<chrono::milliseconds>(chrono::system_clock::now().time_since_epoch()).count();
     for(auto scan_point: scan.points)
     {
         if(scan_point.range == 0.0)
@@ -65,28 +70,60 @@ static robot_mood_t handle_laser_moods(LaserScan scan, robot_mood_t robot_mood)
         {
             first_freeze_angle = 0.0;
         }
-        if(scan_point.angle > -0.1 && scan_point.angle < 0.1 && scan_point.range > 0.0 && range_at_zero == 0.0)
+        if(scan_point.angle > -0.1 && scan_point.angle < 0.1 && scan_point.range > 0.0 && (range_at_zero > scan_point.range || range_at_zero == 0.0))
         {
             range_at_zero = scan_point.range;
         }
-        if(scan_point.angle > -0.6 && scan_point.angle < -0.4 && scan_point.range > 0.0 && range_at_minus_half_rad == 0.0)
+        if(scan_point.angle > -0.6 && scan_point.angle < -0.1 && scan_point.range > 0.0 && (range_at_minus_half_rad > scan_point.range || range_at_minus_half_rad == 0.0))
         {
             range_at_minus_half_rad = scan_point.range;
         }
-        if(scan_point.angle > 0.4 && scan_point.angle < 0.6 && scan_point.range > 0.0 && range_at_plus_half_rad == 0.0)
+        if(scan_point.angle > 0.1 && scan_point.angle < 0.6 && scan_point.range > 0.0 && (range_at_plus_half_rad > scan_point.range || range_at_plus_half_rad == 0.0))
         {
             range_at_plus_half_rad = scan_point.range;
         }
-        if(scan_point.angle > 0.9 && scan_point.angle < 1.1 && scan_point.range > 0.0 && range_at_plus_rad == 0.0)
+        if(scan_point.angle > 0.6 && scan_point.angle < 1.1 && scan_point.range > 0.0 && (range_at_plus_rad > scan_point.range || range_at_plus_rad == 0.0))
         {
             range_at_plus_rad = scan_point.range;
         }
-        if(scan_point.angle > -1.1 && scan_point.angle < -0.9 && scan_point.range > 0.0 && range_at_minus_rad == 0.0)
+        if(scan_point.angle > -1.1 && scan_point.angle < -0.6 && scan_point.range > 0.0 && (range_at_minus_rad > scan_point.range || range_at_minus_rad == 0.0))
         {
             range_at_minus_rad = scan_point.range;
         }
     }
-    if(freeze_angle != 0.0)
+    if(s_turning_around)
+    {
+        cout << "turning around " << "\r" << endl;
+        if(now - s_turning_around_timer < 1000)
+        {
+            gpioWrite(LEFT_ENABLE, 0);
+            gpioWrite(RIGHT_ENABLE, 0);
+            // backwards
+            gpioWrite(RIGHT_UPPER, 0);
+            gpioWrite(RIGHT_LOWER, 1);
+            gpioWrite(LEFT_UPPER, 0);
+            gpioWrite(LEFT_LOWER, 1);
+            gpioWrite(LEFT_ENABLE, 1);
+            gpioWrite(RIGHT_ENABLE, 1);
+        }
+        else if(now - s_turning_around_timer < 1300)
+        {
+            gpioWrite(LEFT_ENABLE, 0);
+            gpioWrite(RIGHT_ENABLE, 0);
+            // Turn hard right
+            gpioWrite(RIGHT_UPPER, 0);
+            gpioWrite(RIGHT_LOWER, 1);
+            gpioWrite(LEFT_UPPER, 1);
+            gpioWrite(LEFT_LOWER, 0);
+            gpioWrite(LEFT_ENABLE, 1);
+            gpioWrite(RIGHT_ENABLE, 1);
+        }
+        else
+        {
+            s_turning_around = false;
+        }
+    }
+    else if(freeze_angle != 0.0)
     {
         // If mood is hide or upset, move away from the object
         // If mood is happy, put in freeze state
@@ -165,20 +202,31 @@ static robot_mood_t handle_laser_moods(LaserScan scan, robot_mood_t robot_mood)
             case mood_happy:
             case mood_upset:
             {
-                if(range_at_zero < 0.5 || range_at_minus_half_rad < 0.3 || range_at_plus_half_rad < 0.3)
+                cout << "range: " << range_at_zero << ", " << range_at_minus_half_rad << ", " << range_at_plus_half_rad << "\r" << endl;
+                if(range_at_zero < 0.5 || range_at_minus_half_rad < 0.4 || range_at_plus_half_rad < 0.4)
                 {
-                    if(range_at_minus_half_rad + range_at_minus_rad > range_at_plus_half_rad + range_at_plus_rad)
+                    if(range_at_zero < 0.2 || range_at_minus_half_rad < 0.15 || range_at_plus_half_rad < 0.15)
                     {
-                        // turn right if objects on left are closer
-                        turn_dir = 1;
+                        // activate the turn around script here
+                        s_turning_around = true;
+                        s_turning_around_timer = now;
                     }
-                    else
+                    else if(range_at_minus_half_rad != 0.0 && range_at_plus_half_rad != 0.0)
                     {
-                        turn_dir = -1;
+                        if(range_at_minus_half_rad < range_at_plus_half_rad)
+                        {
+                            // turn right if objects on left are closer
+                            turn_dir = 1;
+                        }
+                        else
+                        {
+                            turn_dir = -1;
+                        }
                     }
                 }
                 if(turn_dir < 0) // turn left
                 {
+                    cout << "turning left " << "\r" << endl;
                     gpioWrite(RIGHT_UPPER, 1);
                     gpioWrite(RIGHT_LOWER, 0);
                     gpioWrite(LEFT_UPPER, 0);
@@ -191,6 +239,7 @@ static robot_mood_t handle_laser_moods(LaserScan scan, robot_mood_t robot_mood)
                 }
                 else if(turn_dir > 0) // turn right
                 {
+                    cout << "turning right " << "\r" << endl;
                     gpioWrite(RIGHT_UPPER, 0);
                     gpioWrite(RIGHT_LOWER, 1);
                     gpioWrite(LEFT_UPPER, 1);
@@ -226,7 +275,7 @@ static robot_mood_t handle_laser_moods(LaserScan scan, robot_mood_t robot_mood)
             {
                 if(range_at_zero > 0.3 || range_at_minus_half_rad > 0.3 || range_at_plus_half_rad > 0.3)
                 {
-                    if(range_at_minus_half_rad + range_at_minus_rad > range_at_plus_half_rad + range_at_plus_rad)
+                    if(range_at_minus_half_rad < range_at_plus_half_rad)
                     {
                         // turn right if objects on left are closer
                         turn_dir = 1;
@@ -262,12 +311,24 @@ static robot_mood_t handle_laser_moods(LaserScan scan, robot_mood_t robot_mood)
                 }
                 else // straight
                 {
-                    gpioWrite(RIGHT_UPPER, 1);
-                    gpioWrite(RIGHT_LOWER, 0);
-                    gpioWrite(LEFT_UPPER, 1);
-                    gpioWrite(LEFT_LOWER, 0);
-                    gpioWrite(LEFT_ENABLE, 1);
-                    gpioWrite(RIGHT_ENABLE, 1);
+                    if(range_at_zero < 0.2) // backwards
+                    {
+                        gpioWrite(RIGHT_UPPER, 0);
+                        gpioWrite(RIGHT_LOWER, 1);
+                        gpioWrite(LEFT_UPPER, 0);
+                        gpioWrite(LEFT_LOWER, 1);
+                        gpioWrite(LEFT_ENABLE, 1);
+                        gpioWrite(RIGHT_ENABLE, 1);
+                    }
+                    else if(range_at_zero > 0.4)
+                    {
+                        gpioWrite(RIGHT_UPPER, 1);
+                        gpioWrite(RIGHT_LOWER, 0);
+                        gpioWrite(LEFT_UPPER, 1);
+                        gpioWrite(LEFT_LOWER, 0);
+                        gpioWrite(LEFT_ENABLE, 1);
+                        gpioWrite(RIGHT_ENABLE, 1);
+                    }
                 }
                 break;
             }
@@ -287,6 +348,9 @@ int main(int argc, char *argv[])
     {
         return gpio_return;
     }
+
+    initscr();
+    timeout(1);
     
     // Setup pins.
     gpioSetMode(TOUCH_RIGHT, PI_INPUT);
@@ -408,6 +472,7 @@ int main(int argc, char *argv[])
     std::random_device rd;  // a seed source for the random number engine
     std::mt19937 gen(rd()); // mersenne_twister_engine seeded with rd()
     std::uniform_int_distribution<> distrib(0, 120000);
+    std::uniform_int_distribution<> twitch(0, 3000);
 
     uint64_t mood_end_timestamp = chrono::duration_cast<chrono::milliseconds>(chrono::system_clock::now().time_since_epoch()).count() + distrib(gen) + 60000;
 
@@ -416,8 +481,79 @@ int main(int argc, char *argv[])
     uint64_t last_pet_left = 0;
     uint64_t last_pet_right = 0;
 
+    uint16_t last_pet_gen = 0;
+
     while (ret && ydlidar::os_isOk())
     {
+        // check if entered remote state
+        
+        char kbval = getch();
+        while(getch() >= 'a');
+        if(robot_mood == mood_remote)
+        {
+            gpioWrite(RIGHT_ENABLE, 0);
+            gpioWrite(LEFT_ENABLE, 0);
+            if(kbval == 'h')
+            {
+                robot_mood = mood_happy;
+                uint64_t mood_end_timestamp = chrono::duration_cast<chrono::milliseconds>(chrono::system_clock::now().time_since_epoch()).count() + distrib(gen) + 60000;
+                if(!laser_on_state)
+                {
+                    laser.turnOn();
+                    laser_on_state = true;
+                }
+            }
+            if(kbval == 'w')
+            {
+                gpioWrite(RIGHT_UPPER, 1);
+                gpioWrite(RIGHT_LOWER, 0);
+                gpioWrite(LEFT_UPPER, 1);
+                gpioWrite(LEFT_LOWER, 0);
+                gpioWrite(RIGHT_ENABLE, 1);
+                gpioWrite(LEFT_ENABLE, 1);
+            }
+            if(kbval == 'a')
+            {
+                gpioWrite(RIGHT_UPPER, 1);
+                gpioWrite(RIGHT_LOWER, 0);
+                gpioWrite(LEFT_UPPER, 0);
+                gpioWrite(LEFT_LOWER, 1);
+                gpioWrite(RIGHT_ENABLE, 1);
+                gpioWrite(LEFT_ENABLE, 1);
+            }
+            if(kbval == 's')
+            {
+                gpioWrite(RIGHT_UPPER, 0);
+                gpioWrite(RIGHT_LOWER, 1);
+                gpioWrite(LEFT_UPPER, 0);
+                gpioWrite(LEFT_LOWER, 1);
+                gpioWrite(RIGHT_ENABLE, 1);
+                gpioWrite(LEFT_ENABLE, 1);
+            }
+            if(kbval == 'd')
+            {
+                gpioWrite(RIGHT_UPPER, 0);
+                gpioWrite(RIGHT_LOWER, 1);
+                gpioWrite(LEFT_UPPER, 1);
+                gpioWrite(LEFT_LOWER, 0);
+                gpioWrite(RIGHT_ENABLE, 1);
+                gpioWrite(LEFT_ENABLE, 1);
+            }
+            usleep(100000);
+        }
+        else
+        {
+            if(kbval == 'k')
+            {
+                robot_mood = mood_remote;
+                if(laser_on_state)
+                {
+                    laser.turnOff();
+                    laser_on_state = false;
+                }
+            }
+        }
+        
         uint64_t now = chrono::duration_cast<chrono::milliseconds>(chrono::system_clock::now().time_since_epoch()).count();
         // Do checks on the touch sensors
         int right_in = gpioRead(TOUCH_RIGHT);
@@ -435,7 +571,7 @@ int main(int argc, char *argv[])
         }
         last_left_touch = left_in;
 
-        cout << "current mood: " << robot_mood << ", " << mood_end_timestamp - now << endl;
+        cout << "current mood: " << robot_mood << ", " << mood_end_timestamp - now << "\r" << endl;
 
         // mood handler
         switch(robot_mood)
@@ -554,21 +690,23 @@ int main(int argc, char *argv[])
                     last_pet_time = now;
                     last_pet_left = last_pet_time;
                 }
-                if(now - last_pet_right > 5200)
+                if(now - last_pet_right > 2200 + last_pet_gen)
                 {
                     gpioWrite(RIGHT_ENABLE, 0);
                     last_pet_right = now;
+                    last_pet_gen = twitch(gen);
                 }
-                else if(now - last_pet_right > 5000)
+                else if(now - last_pet_right > 2000 + last_pet_gen)
                 {
                     gpioWrite(RIGHT_ENABLE, 1);
                 }
-                if(now - last_pet_left > 5200)
+                if(now - last_pet_left > 2200 + last_pet_gen)
                 {
                     gpioWrite(LEFT_ENABLE, 0);
                     last_pet_left = now;
+                    last_pet_gen = twitch(gen);
                 }
-                else if(now - last_pet_left > 5000)
+                else if(now - last_pet_left > 2000 + last_pet_gen)
                 {
                     gpioWrite(LEFT_ENABLE, 1);
                 }
@@ -596,6 +734,10 @@ int main(int argc, char *argv[])
                 }
                 break;
             }
+            default:
+            {
+                break;
+            }
         }
     }
 
@@ -617,5 +759,7 @@ int main(int argc, char *argv[])
     gpioWrite(LEFT_LOWER, 0);
 
     gpioTerminate();
+
+    endwin();
     return 0;
 }
